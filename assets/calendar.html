@@ -9,7 +9,7 @@
         <img id="nextMonth" src="{right}" alt="다음달" />
       </div>
       <div class="calendar-header-info">
-        <!-- 유형 아이콘은 content-script의 renderTypeLegend가 채운다 -->
+        <!-- 유형별 범례 아이콘 -->
         <div class="calendar-header-info-icons"></div>
       </div>
     </header>
@@ -83,13 +83,13 @@
   </div>
 </details>
 
-<!-- 캘린더 한 칸. renderCell이 복제해서 날짜와 아이콘을 채운다. -->
+<!-- 날짜와 활동 아이콘을 표시하는 달력 칸 -->
 <template id="plato-calendar-2-cell">
   <span></span>
   <div></div>
 </template>
 
-<!-- 칸 안의 유형별 아이콘. renderCell이 그 날 있는 유형 수만큼 복제한다. -->
+<!-- 해당 날짜에 있는 활동의 유형별 아이콘 -->
 <template id="plato-calendar-2-cell-icon">
   <div class="calendar-content-week-icon">
     <img alt="" />
@@ -97,7 +97,7 @@
   </div>
 </template>
 
-<!-- 헤더의 유형 범례 항목. renderTypeLegend가 복제한다. -->
+<!-- 헤더의 유형 범례 항목 -->
 <template id="plato-calendar-2-legend-item">
   <div>
     <img alt="" />
