@@ -4,6 +4,7 @@ import {
   loadCachedAssignments,
   refreshAssignments,
 } from './getInfo';
+import { waitForElements } from './util';
 
 async function syncCalendar(calendar: CalendarView): Promise<void> {
   try {
@@ -22,7 +23,7 @@ async function syncCalendar(calendar: CalendarView): Promise<void> {
 }
 
 async function initCalendar(): Promise<void> {
-  const target = document.querySelector('#page-content .ongoing-courses');
+  const [target] = await waitForElements('#page-content .ongoing-courses');
   if (!target) return;
 
   const calendar = await createCalendar();
