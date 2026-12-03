@@ -88,17 +88,24 @@ const parseActivityRow = (row: Element, course: Course): Assignment | null => {
   );
 };
 
+const fetchActivityPage = async (url: string): Promise<Document> => {
+  const res = await fetch(url);
+  if (!res.ok || (res.redirected && new URL(res.url).pathname.includes('/login/'))) {
+    throw new Error('학습활동을 불러오지 못했습니다.');
+  }
+  return new DOMParser().parseFromString(await res.text(), 'text/html');
+};
+
 /**
  * 과목 하나의 학습활동 모아보기 페이지에서 모든 활동을 가져온다.
  * @param { Course } course - 과목 정보
  * @returns { Promise<Assignment[]> }
  */
 const getCourseActivities = async (course: Course): Promise<Assignment[]> => {
-  const res = await fetch(`${ACTIVITIES_URL}?id=${course.courseId}`);
-  const text = await res.text();
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(text, 'text/html');
-  const rows = doc.querySelectorAll('table.table-activities tbody tr');
+  const doc = await fetchActivityPage(`${ACTIVITIES_URL}?id=${course.courseId}`);
+  const table = doc.querySelector('table.table-activities');
+  if (!table) throw new Error('학습활동 목록을 확인할 수 없습니다.');
+  const rows = table.querySelectorAll('tbody tr');
 
   const result: Assignment[] = [];
   rows.forEach((row) => {
@@ -160,11 +167,7 @@ const parseCachedDueDate = (cached: string | null | undefined): Date | null => {
  * @returns { Promise<ActivityDetail> }
  */
 const getActivityDetail = async (link: string): Promise<ActivityDetail> => {
-  const res = await fetch(link);
-  const text = await res.text();
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(text, 'text/html');
-
+  const doc = await fetchActivityPage(link);
   const timeclose = doc.querySelector('.timeclose')?.textContent?.trim();
   const dueDate = timeclose ? new Date(timeclose) : null;
   // '미완료'도 '완료'를 포함하므로 부분 일치가 아닌 정확히 비교한다.
@@ -184,7 +187,10 @@ const getActivityDetail = async (link: string): Promise<ActivityDetail> => {
  * 그 외에는 완료 여부가 바뀌었을 수 있으므로 상세 페이지를 다시 조회한다.
  * @param { Assignment[] } assignments - 정보를 채울 학습활동 리스트
  */
-const fillActivityDetails = async (assignments: Assignment[]): Promise<void> => {
+const fillActivityDetails = async (
+  assignments: Assignment[],
+  keepPreviousOnError: boolean,
+): Promise<void> => {
   const cache = await loadDetailCache();
   const nextCache: ActivityDetailCache = {};
 
@@ -209,8 +215,10 @@ const fillActivityDetails = async (assignments: Assignment[]): Promise<void> => 
         };
         assignment.dueDate = detail.dueDate;
         assignment.isDone = detail.isDone;
-      } catch {
-        // 조회에 실패한 활동은 캐시하지 않고 다음 동기화에서 다시 시도한다.
+      } catch (error) {
+        // 저장된 달력을 갱신할 때는 일부 마감일이 빠진 결과로 덮어쓰지 않는다.
+        if (keepPreviousOnError) throw error;
+        // 첫 조회에서는 다른 활동이라도 표시한다.
       }
     }),
   );
@@ -228,16 +236,17 @@ const fillActivityDetails = async (assignments: Assignment[]): Promise<void> => 
  */
 export const getAssignmentInfo = async (
   courses: Course[],
+  keepPreviousOnError = false,
 ): Promise<Assignment[]> => {
   const result = await Promise.all(courses.map(getCourseActivities));
   const assignments = result.flat();
 
-  await fillActivityDetails(assignments);
+  await fillActivityDetails(assignments, keepPreviousOnError);
 
   return assignments;
 };
 
-const COURSE_CARD_SELECTOR = '.ongoing-courses li a';
+const COURSE_CARD_SELECTOR = '.ongoing-courses li a:not(#plato_calendar-container a)';
 const COURSE_CARD_TIMEOUT = 10000;
 
 /**
@@ -311,38 +320,47 @@ type CachedAssignments = {
   assignments: Array<Omit<Assignment, 'dueDate'> & { dueDate: string | null }>;
 };
 
-/**
- * 저장해둔 학습활동 조회 결과를 불러온다.
- * @returns { Promise<Assignment[] | null> } - 저장된 값이 없거나 5분이 지났으면 null
- */
-const loadCachedAssignments = async (): Promise<Assignment[] | null> => {
-  const stored = await chrome.storage.local.get(ASSIGNMENTS_CACHE_KEY);
-  const cache: unknown = stored[ASSIGNMENTS_CACHE_KEY];
-
-  if (cache === null || typeof cache !== 'object' || Array.isArray(cache))
-    return null;
-
-  const { fetchedAt, assignments } = cache as Partial<CachedAssignments>;
-  if (typeof fetchedAt !== 'string' || !Array.isArray(assignments)) return null;
-
-  // 기기 시간이 되돌아간 경우도 만료로 본다.
-  const elapsed = Date.now() - new Date(fetchedAt).getTime();
-  if (Number.isNaN(elapsed) || elapsed < 0 || elapsed > ASSIGNMENTS_CACHE_TTL)
-    return null;
-
-  return assignments.map((assignment) => ({
-    ...assignment,
-    dueDate: parseCachedDueDate(assignment.dueDate),
-  }));
+type CalendarSnapshot = {
+  fetchedAt: Date;
+  assignments: Assignment[];
 };
 
-/**
- * 학습활동 조회 결과를 조회 시각과 함께 저장한다.
- * @param { Assignment[] } assignments - 저장할 학습활동 리스트
- */
-const saveAssignments = async (assignments: Assignment[]): Promise<void> => {
+/** 만료된 결과도 바로 표시할 수 있도록 마지막 동기화 시각과 함께 읽는다. */
+export const loadCachedAssignments = async (): Promise<CalendarSnapshot | null> => {
+  const stored = await chrome.storage.local.get(ASSIGNMENTS_CACHE_KEY);
+  const value = stored[ASSIGNMENTS_CACHE_KEY];
+  if (!value || typeof value !== 'object') return null;
+  const cache = value as Partial<CachedAssignments>;
+  if (!Array.isArray(cache.assignments)) return null;
+
+  const fetchedAt = parseCachedDueDate(cache.fetchedAt);
+  if (!fetchedAt || fetchedAt.getTime() > Date.now()) return null;
+
+  const assignments: Assignment[] = [];
+  for (const item of cache.assignments) {
+    if (!item || typeof item.type !== 'string' || typeof item.title !== 'string')
+      return null;
+    assignments.push({ ...item, dueDate: parseCachedDueDate(item.dueDate) });
+  }
+  return { fetchedAt, assignments };
+};
+
+export const isCacheFresh = (snapshot: CalendarSnapshot): boolean =>
+  Date.now() - snapshot.fetchedAt.getTime() < ASSIGNMENTS_CACHE_TTL;
+
+/** 전체 조회가 끝난 시점에 저장된 달력을 교체한다. */
+export const refreshAssignments = async (
+  previous: CalendarSnapshot | null,
+): Promise<CalendarSnapshot> => {
+  const courses = await getCourseInfo();
+  // 강의 카드 로딩이 시간 초과된 경우 기존 일정을 빈 목록으로 덮어쓰지 않는다.
+  if (courses.length === 0 && previous?.assignments.length)
+    throw new Error('강의 목록을 확인할 수 없습니다.');
+
+  const assignments = await getAssignmentInfo(courses, previous !== null);
+  const fetchedAt = new Date();
   const cache: CachedAssignments = {
-    fetchedAt: new Date().toJSON(),
+    fetchedAt: fetchedAt.toJSON(),
     assignments: assignments.map((assignment) => ({
       ...assignment,
       dueDate: assignment.dueDate?.toJSON() ?? null,
@@ -350,21 +368,5 @@ const saveAssignments = async (assignments: Assignment[]): Promise<void> => {
   };
 
   await chrome.storage.local.set({ [ASSIGNMENTS_CACHE_KEY]: cache });
-};
-
-/**
- * 모든 과목의 모든 학습활동 정보를 가져온다.
- * 마지막 조회로부터 5분이 지나지 않았으면 저장해둔 결과를 그대로 돌려준다.
- * @returns { Promise<Assignment[]> }
- */
-export const getInfo = async (): Promise<Assignment[]> => {
-  const cached = await loadCachedAssignments();
-  if (cached !== null) return cached;
-
-  const courses = await getCourseInfo();
-  const assignments = await getAssignmentInfo(courses);
-
-  await saveAssignments(assignments);
-
-  return assignments;
+  return { fetchedAt, assignments };
 };
