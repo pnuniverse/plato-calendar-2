@@ -1,5 +1,7 @@
 import {
-  getInfo,
+  loadCachedAssignments,
+  isCacheFresh,
+  refreshAssignments,
   ASSIGNMENT_TYPE,
   Assignment,
   AssignmentType,
@@ -8,6 +10,7 @@ import Loading from './loading';
 
 const selectedDate = new Date();
 let assignmentData: Assignment[] = [];
+let modalSelection: { type: AssignmentType; day?: number } | null = null;
 
 /** assets의 html 파일에서 꺼내 둔 조각 template. id를 키로 쓴다. */
 const templates = new Map<string, HTMLTemplateElement>();
@@ -104,12 +107,14 @@ function createModalContent(assignment: Assignment): DocumentFragment {
   return card;
 }
 
-/**
- * 모달 열기
- * @param { string } title - 모달 헤더 문구
- * @param { Assignment[] } data - 띄울 과제 정보
- */
-function openModal(title: string, data: Assignment[]): void {
+function openModal(type: AssignmentType, day?: number): void {
+  modalSelection = { type, day };
+  const month = selectedDate.getMonth() + 1;
+  const items = getTypeAssignments(type);
+  const data = day === undefined ? items : items.filter(item => item.dueDate?.getDate() === day);
+  const title = day === undefined
+    ? `${selectedDate.getFullYear()}년 ${month}월 ${type}`
+    : `${month}월 ${day}일 ${type}`;
   const modal = document.querySelector<HTMLElement>('#plato-calendar-2-modal');
   const modalTitle = document.querySelector<HTMLElement>(
     '.plato-calendar-2-modal-title',
@@ -197,9 +202,7 @@ function renderCell(cell: HTMLElement, date: number): void {
     iconImg.alt = type;
     countSpan.textContent = `${doneCount}/${items.length}`;
 
-    icon.addEventListener('click', () =>
-      openModal(`${selectedDate.getMonth() + 1}월 ${date}일 ${type}`, items),
-    );
+    icon.addEventListener('click', () => openModal(type, date));
     icons.appendChild(icon);
   });
 
@@ -207,16 +210,9 @@ function renderCell(cell: HTMLElement, date: number): void {
   cell.appendChild(content);
 }
 
-/**
- * 캘린더 날자 로드
- */
-async function loadCalendarDate({ 
-  year, 
-  month 
-}: {
-  year: number;
-  month: number;
-}): Promise<void> {
+function loadCalendarDate(): void {
+  const year = selectedDate.getFullYear();
+  const month = selectedDate.getMonth() + 1;
   const today = new Date();
   const firstDay = new Date(year, month - 1, 1);
   const lastDay = new Date(year, month, 0);
@@ -247,20 +243,38 @@ async function loadCalendarDate({
   updateTypeLegendCounts();
 }
 
-/**
- * 과제 정보를 불러와 캘린더를 그린다.
- * 조회 부하는 getInfo 내부의 캐시가 담당하므로 여기서 따로 막지 않는다.
- */
 async function syncCalendar(): Promise<void> {
-  Loading.show();
+  const status = document.querySelector<HTMLElement>('#plato-calendar-2-sync-status');
+  if (!status) return;
 
-  assignmentData = await getInfo();
-  await loadCalendarDate({
-    year: selectedDate.getFullYear(),
-    month: selectedDate.getMonth() + 1,
-  });
+  let lastSync = '';
+  let loading = false;
+  try {
+    const cached = await loadCachedAssignments();
+    if (cached) {
+      assignmentData = cached.assignments;
+      loadCalendarDate();
+      lastSync = `마지막 동기화 ${formatDueDate(cached.fetchedAt)}`;
+      status.textContent = lastSync;
+      if (isCacheFresh(cached)) return;
+    } else {
+      Loading.show();
+      loading = true;
+    }
 
-  Loading.hide();
+    status.textContent = '동기화 중…';
+    const updated = await refreshAssignments(cached);
+    assignmentData = updated.assignments;
+    loadCalendarDate();
+    if (modalSelection) openModal(modalSelection.type, modalSelection.day);
+    status.textContent = `마지막 동기화 ${formatDueDate(updated.fetchedAt)}`;
+  } catch {
+    status.textContent = lastSync
+      ? `동기화 실패 · ${lastSync}`
+      : '일정을 불러오지 못했습니다.';
+  } finally {
+    if (loading) Loading.hide();
+  }
 }
 
 /**
@@ -279,17 +293,6 @@ function getTypeAssignments(type: AssignmentType): Assignment[] {
         (assignment.dueDate.getMonth() === month &&
           assignment.dueDate.getFullYear() === year)),
   );
-}
-
-/**
- * 범례 아이콘을 눌렀을 때. 보고 있는 달의 해당 유형 과제를 모두 띄운다.
- * @param { AssignmentType } type - 학습활동 유형
- */
-function openTypeModal(type: AssignmentType): void {
-  const year = selectedDate.getFullYear();
-  const month = selectedDate.getMonth();
-
-  openModal(`${year}년 ${month + 1}월 ${type}`, getTypeAssignments(type));
 }
 
 /**
@@ -335,7 +338,7 @@ function renderTypeLegend(calendar: Element): void {
     img.alt = type;
     box.title = type;
     box.dataset.type = type;
-    box.addEventListener('click', () => openTypeModal(type));
+    box.addEventListener('click', () => openModal(type));
     legend.appendChild(item);
   });
 }
@@ -368,18 +371,12 @@ async function createCalendar(): Promise<HTMLElement> {
   leftBtn.addEventListener('click', () => {
     selectedDate.setDate(1);
     selectedDate.setMonth(selectedDate.getMonth() - 1);
-    loadCalendarDate({
-      year: selectedDate.getFullYear(),
-      month: selectedDate.getMonth() + 1,
-    });
+    loadCalendarDate();
   });
   rightBtn.addEventListener('click', () => {
     selectedDate.setDate(1);
     selectedDate.setMonth(selectedDate.getMonth() + 1);
-    loadCalendarDate({
-      year: selectedDate.getFullYear(),
-      month: selectedDate.getMonth() + 1,
-    });
+    loadCalendarDate();
   });
 
   return container;
@@ -407,6 +404,7 @@ async function createModal(): Promise<HTMLElement> {
   }
 
   closeBtn.addEventListener('click', () => {
+    modalSelection = null;
     modal.style.display = 'none';
   });
 
