@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PLATO 캘린더 미리보기</title>
+    <link rel="icon" href="../assets/img/icon-32.png" />
+    <link rel="stylesheet" href="../assets/style.css" />
+    <style>
+      body { margin: 0; font-family: var(--fontFamily); }
+      main { max-width: 905px; margin: 32px auto; padding: 0 16px; }
+      .preview-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+      .preview-controls h1 { margin: 0 auto 0 0; font-size: 20px; }
+      .preview-controls label { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+      .preview-controls input { width: 110px; accent-color: var(--pnuColor); }
+      .preview-controls button { padding: 6px 12px; font: inherit; cursor: pointer; }
+    </style>
+    <script defer src="./.build/calendar.js"></script>
+  </head>
+  <body>
+    <main>
+      <header class="preview-controls">
+        <h1>캘린더 미리보기</h1>
+        <label>진행률 조절 <input id="progress" type="range" min="0" max="100" value="0" disabled /></label>
+        <button id="replay" type="button" disabled>다시 재생</button>
+      </header>
+      <section id="calendar" aria-label="샘플 일정"></section>
+    </main>
+  </body>
+</html>
