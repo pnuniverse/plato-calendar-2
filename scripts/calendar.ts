@@ -4,6 +4,7 @@ export interface CalendarView {
   readonly element: HTMLElement;
   setAssignments(assignments: readonly Assignment[], fetchedAt: Date): void;
   showSyncing(): void;
+  setSyncProgress(percent: number): void;
   showSyncError(): void;
 }
 
@@ -145,9 +146,8 @@ export async function createCalendar(): Promise<CalendarView> {
   const legend = find(element, '.calendar-header-info-icons');
   const badges = new Map<string, HTMLElement>();
   const status = find(element, '#plato-calendar-2-sync-status');
-  const content = find(element, '.calendar-content');
-  const loader = document.createElement('span');
-  loader.className = 'loader';
+  const progress = find(element, '#plato-calendar-2-sync-progress');
+  let completionTimer: number | undefined;
   const modalTitle = find(modal, '.plato-calendar-2-modal-title');
   const modalList = find(modal, '.plato-calendar-2-modal-list');
 
@@ -258,21 +258,42 @@ export async function createCalendar(): Promise<CalendarView> {
     modal.style.display = 'none';
   });
 
+  function setSyncProgress(percent: number) {
+    if (progress.hidden) return;
+    progress.style.setProperty('--progress', percent + '%');
+    progress.setAttribute('aria-valuenow', String(percent));
+    progress.textContent = percent + '%';
+  }
+
+  function showStatus() {
+    progress.hidden = true;
+    status.hidden = false;
+  }
+
   return {
     element,
     setAssignments(items, fetchedAt) {
       assignments = items;
       lastSync = `마지막 동기화 ${formatDate(fetchedAt)}`;
-      loader.remove();
       renderMonth();
       status.textContent = lastSync;
+      if (!progress.hidden) {
+        setSyncProgress(100);
+        window.clearTimeout(completionTimer);
+        completionTimer = window.setTimeout(showStatus, 450);
+      }
     },
     showSyncing() {
-      if (lastSync === null) content.append(loader);
-      status.textContent = '동기화 중…';
+      window.clearTimeout(completionTimer);
+      if (lastSync === null) renderMonth();
+      status.hidden = true;
+      progress.hidden = false;
+      setSyncProgress(0);
     },
+    setSyncProgress,
     showSyncError() {
-      loader.remove();
+      window.clearTimeout(completionTimer);
+      showStatus();
       status.textContent = lastSync
         ? `동기화 실패 · ${lastSync}`
         : '일정을 불러오지 못했습니다.';

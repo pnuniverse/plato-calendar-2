@@ -19,8 +19,7 @@
         "https://plato.pusan.ac.kr/*"
       ],
       "css": [
-        "assets/style.css",
-        "assets/loader.css"
+        "assets/style.css"
       ],
       "js": [
         "content-script.js"

@@ -192,38 +192,41 @@ const getActivityDetail = async (link: string): Promise<ActivityDetail> => {
 const fillActivityDetails = async (
   assignments: Assignment[],
   keepPreviousOnError: boolean,
+  onProcessed: () => void,
 ): Promise<void> => {
   const cache = await loadDetailCache();
   const nextCache: ActivityDetailCache = {};
 
-  await Promise.all(
-    assignments.map(async (assignment) => {
-      const { link, type } = assignment;
-      if (link === null || NO_PERIOD_TYPES.has(type.toLowerCase())) return;
+  const applyDetail = async (assignment: Assignment) => {
+    const { link, type } = assignment;
+    if (link === null || NO_PERIOD_TYPES.has(type.toLowerCase())) return;
 
-      const cached = cache[link];
-      if (cached?.isDone === true) {
-        nextCache[link] = cached;
-        assignment.dueDate = parseCachedDueDate(cached.dueDate);
-        assignment.isDone = true;
-        return;
-      }
+    const cached = cache[link];
+    if (cached?.isDone === true) {
+      nextCache[link] = cached;
+      assignment.dueDate = parseCachedDueDate(cached.dueDate);
+      assignment.isDone = true;
+      return;
+    }
 
-      try {
-        const detail = await getActivityDetail(link);
-        nextCache[link] = {
-          dueDate: detail.dueDate?.toJSON() ?? null,
-          isDone: detail.isDone,
-        };
-        assignment.dueDate = detail.dueDate;
-        assignment.isDone = detail.isDone;
-      } catch (error) {
-        // 저장된 달력을 갱신할 때는 일부 마감일이 빠진 결과로 덮어쓰지 않는다.
-        if (keepPreviousOnError) throw error;
-        // 첫 조회에서는 다른 활동이라도 표시한다.
-      }
-    }),
-  );
+    try {
+      const detail = await getActivityDetail(link);
+      nextCache[link] = {
+        dueDate: detail.dueDate?.toJSON() ?? null,
+        isDone: detail.isDone,
+      };
+      assignment.dueDate = detail.dueDate;
+      assignment.isDone = detail.isDone;
+    } catch (error) {
+      // 저장된 달력을 갱신할 때는 일부 마감일이 빠진 결과로 덮어쓰지 않는다.
+      if (keepPreviousOnError) throw error;
+      // 첫 조회에서는 다른 활동이라도 표시한다.
+    }
+  };
+  await Promise.all(assignments.map(async (assignment) => {
+    await applyDetail(assignment);
+    onProcessed();
+  }));
 
   // 사라진 활동은 nextCache에 담기지 않으므로 캐시가 무한정 늘어나지 않는다.
   await chrome.storage.local.set({ [ACTIVITY_DETAIL_CACHE_KEY]: nextCache });
@@ -239,11 +242,24 @@ const fillActivityDetails = async (
 export const getAssignmentInfo = async (
   courses: Course[],
   keepPreviousOnError = false,
+  onProgress?: (percent: number) => void,
 ): Promise<Assignment[]> => {
-  const result = await Promise.all(courses.map(getCourseActivities));
+  // 상세 활동의 총 개수는 모든 과목 목록을 읽은 후에 알 수 있다.
+  // 목록 조회에 20%, 상세 처리에 79%를 배분하고 저장 성공 시 화면에서 100%를 표시한다.
+  let coursesRead = 0;
+  const result = await Promise.all(courses.map(async (course) => {
+    const items = await getCourseActivities(course);
+    coursesRead++;
+    onProgress?.(Math.floor(20 * coursesRead / courses.length));
+    return items;
+  }));
   const assignments = result.flat();
 
-  await fillActivityDetails(assignments, keepPreviousOnError);
+  let processed = 0;
+  await fillActivityDetails(assignments, keepPreviousOnError, () => {
+    processed++;
+    onProgress?.(20 + Math.floor(79 * processed / assignments.length));
+  });
 
   return assignments;
 };
@@ -315,13 +331,14 @@ export const isCacheFresh = (snapshot: CalendarSnapshot): boolean =>
 /** 전체 조회가 끝난 시점에 저장된 달력을 교체한다. */
 export const refreshAssignments = async (
   previous: CalendarSnapshot | null,
+  onProgress?: (percent: number) => void,
 ): Promise<CalendarSnapshot> => {
   const courses = await getCourseInfo();
   // 강의 카드 로딩이 시간 초과된 경우 기존 일정을 빈 목록으로 덮어쓰지 않는다.
   if (courses.length === 0 && previous?.assignments.length)
     throw new Error('강의 목록을 확인할 수 없습니다.');
 
-  const assignments = await getAssignmentInfo(courses, previous !== null);
+  const assignments = await getAssignmentInfo(courses, previous !== null, onProgress);
   const fetchedAt = new Date();
   const cache: CachedAssignments = {
     fetchedAt: fetchedAt.toJSON(),

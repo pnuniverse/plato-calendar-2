@@ -15,7 +15,7 @@ async function syncCalendar(calendar: CalendarView): Promise<void> {
     }
 
     calendar.showSyncing();
-    const updated = await refreshAssignments(cached);
+    const updated = await refreshAssignments(cached, calendar.setSyncProgress);
     calendar.setAssignments(updated.assignments, updated.fetchedAt);
   } catch {
     calendar.showSyncError();
