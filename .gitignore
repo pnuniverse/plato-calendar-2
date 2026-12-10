@@ -1,2 +1,4 @@
 node_modules/
 content-script.js
+preview/.build/
+/release/

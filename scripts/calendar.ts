@@ -4,10 +4,12 @@ export interface CalendarView {
   readonly element: HTMLElement;
   setAssignments(assignments: readonly Assignment[], fetchedAt: Date): void;
   showSyncing(): void;
+  setSyncProgress(percent: number): void;
   showSyncError(): void;
 }
 
 type Selection = { type: string; day?: number };
+type AssetUrl = (path: string) => string;
 
 const activityTypes = Object.values(ASSIGNMENT_TYPE);
 
@@ -64,15 +66,16 @@ function find<T extends Element = HTMLElement>(
 }
 
 async function loadTemplateFile(
+  assetUrl: AssetUrl,
   path: string,
   icons: Record<string, string>,
 ): Promise<Document> {
-  const response = await fetch(chrome.runtime.getURL(path));
+  const response = await fetch(assetUrl(path));
   if (!response.ok)
     throw new Error(`달력 템플릿을 불러올 수 없습니다: ${path}`);
   let html = await response.text();
   for (const [key, iconPath] of Object.entries(icons)) {
-    html = html.replaceAll(`{${key}}`, chrome.runtime.getURL(iconPath));
+    html = html.replaceAll(`{${key}}`, assetUrl(iconPath));
   }
   return new DOMParser().parseFromString(html, 'text/html');
 }
@@ -84,14 +87,15 @@ function cloneTemplate(source: Document, id: string): DocumentFragment {
   );
 }
 
-function setTypeIcon(image: HTMLImageElement, type: string): void {
-  image.src = chrome.runtime.getURL(`/assets/img-v2/${type}.svg`);
+function setTypeIcon(image: HTMLImageElement, type: string, assetUrl: AssetUrl): void {
+  image.src = assetUrl(`/assets/img-v2/${type}.svg`);
   image.alt = type;
 }
 
 function createModalCard(
   source: Document,
   assignment: Assignment,
+  assetUrl: AssetUrl,
 ): DocumentFragment {
   const card = cloneTemplate(source, 'plato-calendar-2-modal-card');
   const link = find<HTMLAnchorElement>(card, 'a');
@@ -101,6 +105,7 @@ function createModalCard(
   setTypeIcon(
     find(card, '.plato-calendar-2-service-menu-bullet img'),
     assignment.type,
+    assetUrl,
   );
   find(card, '.plato-calendar-2-service-menu-title').textContent =
     assignment.title;
@@ -116,13 +121,15 @@ function createModalCard(
 }
 
 /** 페이지 삽입과 과제 조회는 호출자가 담당한다. 각 달력은 자신이 만든 DOM만 갱신한다. */
-export async function createCalendar(): Promise<CalendarView> {
+export async function createCalendar(
+  assetUrl: AssetUrl = (path) => chrome.runtime.getURL(path),
+): Promise<CalendarView> {
   const [source, modalSource] = await Promise.all([
-    loadTemplateFile('/assets/calendar.html', {
+    loadTemplateFile(assetUrl, '/assets/calendar.html', {
       left: '/assets/img/left.png',
       right: '/assets/img/right.png',
     }),
-    loadTemplateFile('/assets/modal.html', {
+    loadTemplateFile(assetUrl, '/assets/modal.html', {
       close: '/assets/img-v2/close.svg',
       externalLink: '/assets/img-v2/external-link.svg',
     }),
@@ -145,9 +152,8 @@ export async function createCalendar(): Promise<CalendarView> {
   const legend = find(element, '.calendar-header-info-icons');
   const badges = new Map<string, HTMLElement>();
   const status = find(element, '#plato-calendar-2-sync-status');
-  const content = find(element, '.calendar-content');
-  const loader = document.createElement('span');
-  loader.className = 'loader';
+  const progress = find(element, '#plato-calendar-2-sync-progress');
+  let completionTimer: number | undefined;
   const modalTitle = find(modal, '.plato-calendar-2-modal-title');
   const modalList = find(modal, '.plato-calendar-2-modal-list');
 
@@ -165,7 +171,7 @@ export async function createCalendar(): Promise<CalendarView> {
         : `${month.getMonth() + 1}월 ${day}일`;
     modalTitle.textContent = `${dateLabel} ${type}`;
     const cards = activitiesInModal(monthItems, selection).map((item) =>
-      createModalCard(modalSource, item),
+      createModalCard(modalSource, item, assetUrl),
     );
     modalList.replaceChildren(
       ...(cards.length
@@ -219,7 +225,7 @@ export async function createCalendar(): Promise<CalendarView> {
         const icon = find(fragment, '.calendar-content-week-icon');
         icon.classList.toggle('done-assignment', done === items.length);
         icon.title = type;
-        setTypeIcon(find(icon, 'img'), type);
+        setTypeIcon(find(icon, 'img'), type, assetUrl);
         find(icon, 'span').textContent = `${done}/${items.length}`;
         icon.addEventListener('click', () => openModal({ type, day }));
         icons.append(fragment);
@@ -246,7 +252,7 @@ export async function createCalendar(): Promise<CalendarView> {
     const box = find(fragment, 'div');
     box.title = type;
     box.dataset.type = type;
-    setTypeIcon(find(box, 'img'), type);
+    setTypeIcon(find(box, 'img'), type, assetUrl);
     badges.set(type, find(box, '.plato-calendar-2-legend-count'));
     box.addEventListener('click', () => openModal({ type }));
     legend.append(fragment);
@@ -258,21 +264,42 @@ export async function createCalendar(): Promise<CalendarView> {
     modal.style.display = 'none';
   });
 
+  function setSyncProgress(percent: number) {
+    if (progress.hidden) return;
+    progress.style.setProperty('--progress', percent + '%');
+    progress.setAttribute('aria-valuenow', String(percent));
+    progress.textContent = percent + '%';
+  }
+
+  function showStatus() {
+    progress.hidden = true;
+    status.hidden = false;
+  }
+
   return {
     element,
     setAssignments(items, fetchedAt) {
       assignments = items;
       lastSync = `마지막 동기화 ${formatDate(fetchedAt)}`;
-      loader.remove();
       renderMonth();
       status.textContent = lastSync;
+      if (!progress.hidden) {
+        setSyncProgress(100);
+        window.clearTimeout(completionTimer);
+        completionTimer = window.setTimeout(showStatus, 450);
+      }
     },
     showSyncing() {
-      if (lastSync === null) content.append(loader);
-      status.textContent = '동기화 중…';
+      window.clearTimeout(completionTimer);
+      if (lastSync === null) renderMonth();
+      status.hidden = true;
+      progress.hidden = false;
+      setSyncProgress(0);
     },
+    setSyncProgress,
     showSyncError() {
-      loader.remove();
+      window.clearTimeout(completionTimer);
+      showStatus();
       status.textContent = lastSync
         ? `동기화 실패 · ${lastSync}`
         : '일정을 불러오지 못했습니다.';
